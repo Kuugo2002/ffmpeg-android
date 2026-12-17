@@ -29,6 +29,7 @@ src="$PREFIX/lib/$lib"
 		$STRIP "${TERMUX_PREFIX}/lib"/*
         fi
 done
+cp -a "$PREFIX/lib/frei0r-1" "$PREFIX/lib/lv2" "$PREFIX/lib/ladspa" "$TERMUX_PREFIX/lib/"
 mkdir -p "${TERMUX_PREFIX}/lib/pkgconfig"
 ffmpeg_pcs=(libavdevice.pc libavfilter.pc libavformat.pc libavcodec.pc libswresample.pc libswscale.pc libavutil.pc)  
 for pc in "${ffmpeg_pcs[@]}"; do
@@ -44,6 +45,7 @@ src="$PREFIX/include/$inc"
 		cp -r "$src" "${TERMUX_PREFIX}/include"/
         fi
 done
+package_runtime "$TERMUX_PREFIX"
 tar -cJf control.tar.xz control postinst
 tar -cJf data.tar.xz data/
 ar rcs "termux-ffmpeg-${FFMPEG_V}-${ANDROID_ABI}.deb" debian-binary control.tar.xz data.tar.xz

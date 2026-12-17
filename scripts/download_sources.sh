@@ -2,9 +2,21 @@
 
 DOWNLOAD_DIR="${ROOT_DIR}/downloads"
 LOCK_FILE="${ROOT_DIR}/git-sources.lock"
+source "$ROOT_DIR/scripts/extra_sources.sh"
 
 # Version definitions
-FFMPEG_VERSION="ffmpeg-8.0"
+FFMPEG_VERSION="ffmpeg-9.1"
+FFMPEG_RELEASE_TAG="n${FFMPEG_VERSION#ffmpeg-}"
+FFMPEG_SHA256="1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433"
+CURL_VERSION="curl-8.24.0"
+LADSPA_VERSION="ladspa_sdk_1.17"
+# FFmpeg 9.1 still references VK_KHR_portability_subset, removed from newer headers.
+VULKAN_HEADERS_VERSION="Vulkan-Headers-1.4.368"
+FFMPEG_SOURCE_NAME="$FFMPEG_VERSION"
+if [ -n "$LATEST_GIT" ]; then
+    FFMPEG_SOURCE_NAME=FFmpeg
+fi
+FFMPEG_SOURCE_DIR="${BUILD_DIR}/${FFMPEG_SOURCE_NAME}"
 ZLIB_VERSION="zlib-1.3.2"
 #BROTLI_VERSION="1.1.0"
 BZIP2_VERSION="bzip2-1.0.8"
@@ -43,6 +55,9 @@ ICONV_VERSION="libiconv-1.18"
 # URL definitions for direct downloads
 ICONV_URL="https://ftp.gnu.org/pub/gnu/libiconv/libiconv-1.18.tar.gz"
 FFMPEG_URL="https://ffmpeg.org/releases/${FFMPEG_VERSION}.tar.xz"
+CURL_URL="https://curl.se/download/${CURL_VERSION}.tar.xz"
+LADSPA_URL="https://ladspa.org/download/${LADSPA_VERSION}.tgz"
+VULKAN_HEADERS_URL="https://github.com/KhronosGroup/Vulkan-Headers/archive/refs/tags/v${VULKAN_HEADERS_VERSION#Vulkan-Headers-}.tar.gz"
 ZLIB_URL="https://github.com/madler/zlib/releases/download/v1.3.2/${ZLIB_VERSION}.tar.xz"
 LZO_URL="https://www.oberhumer.com/opensource/lzo/download/${LZO_VERSION}.tar.gz"
 XZ_URL="https://github.com/tukaani-project/xz/releases/download/v5.8.2/${XZ_VERSION}.tar.gz"
@@ -73,13 +88,26 @@ declare -A GITHUB_REPOS=(
 	#["libunwind"]="https://github.com/libunwind/libunwind.git"
 	["vmaf"]="https://github.com/Netflix/vmaf.git"
 	["vid.stab"]="https://github.com/georgmartius/vid.stab.git"
+	["openh264"]="https://github.com/cisco/openh264.git"
+	["libaribcaption"]="https://github.com/xqq/libaribcaption.git"
+	["SPIRV-Headers"]="https://github.com/KhronosGroup/SPIRV-Headers.git"
+	["glslang"]="https://github.com/KhronosGroup/glslang.git"
+	["nghttp2"]="https://github.com/nghttp2/nghttp2.git"
+	["ngtcp2"]="https://github.com/ngtcp2/ngtcp2.git"
+	["astc-encoder"]="https://github.com/ARM-software/astc-encoder.git"
+	["svt-jpeg-xs"]="https://github.com/OpenVisualCloud/SVT-JPEG-XS.git"
+	["whisper.cpp"]="https://github.com/ggml-org/whisper.cpp.git"
+	["libjpeg-turbo"]="https://github.com/libjpeg-turbo/libjpeg-turbo.git"
+	["leptonica"]="https://github.com/DanBloomberg/leptonica.git"
+	["tesseract"]="https://github.com/tesseract-ocr/tesseract.git"
+	["libsmb2"]="https://github.com/sahlberg/libsmb2.git"
 	["rubberband"]="https://github.com/breakfastquay/rubberband.git"
 	["soxr"]="https://github.com/chirlu/soxr.git"
 	["libmysofa"]="https://github.com/hoene/libmysofa.git"
 	["srt"]="https://github.com/Haivision/srt.git"
 	["libzmq"]="https://github.com/zeromq/libzmq.git"
 	["pcre2"]="https://github.com/PCRE2Project/pcre2.git"
-	#["rav1e"]="https://github.com/xiph/rav1e.git"
+	["rav1e"]="https://github.com/xiph/rav1e.git"
 	["vo-amrwbenc"]="https://github.com/mstorsjo/vo-amrwbenc.git"
 	["opencore-amr"]="https://github.com/BelledonneCommunications/opencore-amr.git"
 	["twolame"]="https://github.com/njh/twolame.git"
@@ -106,6 +134,9 @@ declare -A GITHUB_REPOS=(
 	["OpenCL-Headers"]="https://github.com/KhronosGroup/OpenCL-Headers.git"
 	["ocl-icd"]="https://github.com/OCL-dev/ocl-icd.git"
     ["libxml2"]="https://github.com/GNOME/libxml2.git"
+	["pango"]="https://github.com/GNOME/pango.git"
+	["gdk-pixbuf"]="https://github.com/GNOME/gdk-pixbuf.git"
+	["librsvg"]="https://github.com/GNOME/librsvg.git"
 	["harfbuzz"]="https://github.com/harfbuzz/harfbuzz.git"
 	["theora"]="https://github.com/xiph/theora.git"
 	["lz4"]="https://github.com/lz4/lz4.git"
@@ -116,11 +147,27 @@ declare -A GITHUB_REPOS=(
 	["libklvanc"]="https://github.com/stoth68000/libklvanc.git"
     ["brotli"]="https://github.com/google/brotli.git"
 	["openapv"]="https://github.com/AcademySoftwareFoundation/openapv.git"
-	["FFmpeg"]="https://github.com/FFmpeg/FFmpeg.git"
 )
+
+if [ -n "$FFMPEG_NONFREE" ]; then
+	GITHUB_REPOS["fdk-aac"]="https://github.com/mstorsjo/fdk-aac.git"
+	GITHUB_REPOS["mpeghdec"]="https://github.com/Fraunhofer-IIS/mpeghdec.git"
+fi
+if with_runtime; then
+	GITHUB_REPOS["openal-soft"]="https://github.com/kcat/openal-soft.git"
+	GITHUB_REPOS["frei0r"]="https://github.com/dyne/frei0r.git"
+	GITHUB_REPOS["lv2"]="https://github.com/lv2/lv2.git"
+	GITHUB_REPOS["serd"]="https://github.com/drobilla/serd.git"
+	GITHUB_REPOS["sord"]="https://github.com/drobilla/sord.git"
+	GITHUB_REPOS["sratom"]="https://github.com/lv2/sratom.git"
+	GITHUB_REPOS["zix"]="https://github.com/drobilla/zix.git"
+	GITHUB_REPOS["lilv"]="https://github.com/lv2/lilv.git"
+	GITHUB_REPOS["lv2-examples"]="https://github.com/lv2/lv2-examples.git"
+fi
 
 # GitHub repos that need recursive cloning
 declare -A GITHUB_RECURSIVE_REPOS=(
+	["nghttp3"]="https://github.com/ngtcp2/nghttp3.git"
 	["zimg"]="https://github.com/sekrit-twc/zimg.git"
 	["libplacebo"]="https://github.com/haasn/libplacebo.git"
 	["libilbc"]="https://github.com/TimothyGu/libilbc.git"
@@ -132,6 +179,7 @@ declare -A GITHUB_RECURSIVE_REPOS=(
 
 # Other Git repos
 declare -A OTHER_GIT_REPOS=(
+	["libtiff"]="https://gitlab.com/libtiff/libtiff.git"
 	["libvpx"]="https://chromium.googlesource.com/webm/libvpx"
 	["libwebp"]="https://chromium.googlesource.com/webm/libwebp"
 	["librist"]="https://code.videolan.org/rist/librist"
@@ -139,14 +187,14 @@ declare -A OTHER_GIT_REPOS=(
 	["aom"]="https://aomedia.googlesource.com/aom"
 	["pixman"]="https://gitlab.freedesktop.org/pixman/pixman.git"
 	["cairo"]="https://gitlab.freedesktop.org/cairo/cairo.git"
-	["pango"]="https://gitlab.gnome.org/GNOME/pango.git"
-	["gdk-pixbuf"]="https://gitlab.gnome.org/GNOME/gdk-pixbuf.git"
-	["librsvg"]="https://gitlab.gnome.org/GNOME/librsvg.git"
 	["fontconfig"]="https://gitlab.freedesktop.org/fontconfig/fontconfig.git"
 	["bzip2"]="https://gitlab.com/federicomenaquintero/bzip2.git"
     ["x264"]="https://code.videolan.org/videolan/x264.git"
     ["x265"]="https://bitbucket.org/multicoreware/x265_git.git"
     ["dav1d"]="https://code.videolan.org/videolan/dav1d.git"
+	["libdvdcss"]="https://code.videolan.org/videolan/libdvdcss.git"
+	["libdvdread"]="https://code.videolan.org/videolan/libdvdread.git"
+	["libdvdnav"]="https://code.videolan.org/videolan/libdvdnav.git"
     ["budfread"]="https://code.videolan.org/videolan/libudfread.git"
     ["bluray"]="https://code.videolan.org/videolan/libbluray.git"
     ["svtav1"]="https://gitlab.com/AOMediaCodec/SVT-AV1.git"
@@ -201,6 +249,24 @@ download_file() {
 	return 0
 }
 
+download_ffmpeg_release() {
+	local archive="$FFMPEG_VERSION.tar.xz"
+	local temporary_archive
+
+	if printf '%s  %s\n' "$FFMPEG_SHA256" "$archive" | sha256sum --check --status 2>/dev/null; then
+		return 0
+	fi
+
+	temporary_archive=$(mktemp "$archive.XXXXXX") || return 1
+	if ! curl -L --fail --retry 3 --retry-delay 2 "$FFMPEG_URL" -o "$temporary_archive" ||
+	   ! printf '%s  %s\n' "$FFMPEG_SHA256" "$temporary_archive" | sha256sum --check --status; then
+		rm -f "$temporary_archive"
+		echo "Failed to download or verify $archive" >&2
+		return 1
+	fi
+	mv -f "$temporary_archive" "$archive"
+}
+
 clone_repo_with_lock() {
 	local repo_name="$1"
 	local repo_url="$2"
@@ -249,8 +315,20 @@ clone_repo_with_lock() {
 download_sources() {
 	mkdir -p "$DOWNLOAD_DIR"
 	read_lock_file
+	extra_sources download
 
 	cd "$DOWNLOAD_DIR" || exit 1
+	if [ -z "$LATEST_GIT" ]; then
+		download_ffmpeg_release || return 1
+	else
+		clone_repo_with_lock FFmpeg https://github.com/FFmpeg/FFmpeg.git false || return 1
+	fi
+	download_file "$CURL_URL" "$CURL_VERSION.tar.xz" || return 1
+	if with_runtime; then
+		download_file "$LADSPA_URL" "$LADSPA_VERSION.tgz" || return 1
+		download_file "$VULKAN_HEADERS_URL" "$VULKAN_HEADERS_VERSION.tar.gz" || return 1
+	fi
+
 	echo "Downloading source archives..."
 	{
 		download_file "$ZLIB_URL" "zlib.tar.gz" &
@@ -276,9 +354,6 @@ download_sources() {
 		download_file "$LIBBS2B_URL" "libbs2b.tar.gz" &
 		download_file "$FFTW_URL" "fftw.tar.gz" &
 		download_file "$LIBFFI_URL" "libffi.tar.gz" &
-		if [ -z "$LATEST_GIT" ]; then
-        download_file "$FFMPEG_URL" "ffmpeg.tar.xz" &
-        fi
 		download_file "$NCURSES_URL" "ncurses.tar.gz" &
 		download_file "$LZO_URL" "lzo.tar.gz" &
 		download_file "$ICONV_URL" iconv.tar.gz &
@@ -325,6 +400,7 @@ download_sources() {
 }
 
 prepare_sources() {
+	extra_sources prepare
 	local arch_build_dir="${BUILD_DIR}"
 	mkdir -p "$arch_build_dir"
 	cd "$arch_build_dir" || exit 1
@@ -351,11 +427,22 @@ prepare_sources() {
 	[ ! -d lzo ] && tar -xf "${DOWNLOAD_DIR}/lzo.tar.gz" && mv "$LZO_VERSION" lzo
 	[ ! -d iconv ] && tar -xf "${DOWNLOAD_DIR}/iconv.tar.gz" && mv "$ICONV_VERSION" iconv
 	
-    if [ -z "$LATEST_GIT" ]; then
-    [ ! -d FFmpeg ] && tar -xf "${DOWNLOAD_DIR}/ffmpeg.tar.xz" && mv "$FFMPEG_VERSION" FFmpeg
-    else     
-    [ ! -d FFmpeg ] && [ -d "${DOWNLOAD_DIR}/FFmpeg" ] && cp -r "${DOWNLOAD_DIR}/FFmpeg" . 
-    fi
+	if [ ! -d "$FFMPEG_SOURCE_DIR" ]; then
+		if [ -z "$LATEST_GIT" ]; then
+			tar -xf "${DOWNLOAD_DIR}/$FFMPEG_VERSION.tar.xz" || return 1
+		else
+			cp -r "${DOWNLOAD_DIR}/FFmpeg" "$FFMPEG_SOURCE_DIR" || return 1
+		fi
+	fi
+	if [ ! -d "$CURL_VERSION" ]; then
+		tar -xf "${DOWNLOAD_DIR}/$CURL_VERSION.tar.xz" || return 1
+	fi
+	if with_runtime && [ ! -d "$VULKAN_HEADERS_VERSION" ]; then
+		tar -xf "${DOWNLOAD_DIR}/$VULKAN_HEADERS_VERSION.tar.gz" || return 1
+	fi
+	if with_runtime && [ ! -d "$LADSPA_VERSION" ]; then
+		tar -xf "${DOWNLOAD_DIR}/$LADSPA_VERSION.tgz" || return 1
+	fi
 
 	
 	for repo_name in "${!GITHUB_REPOS[@]}"; do

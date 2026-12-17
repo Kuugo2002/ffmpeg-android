@@ -23,6 +23,7 @@ RUN apk add --no-cache \
     coreutils \
     binutils \
     python3 \
+    openjdk17-jdk \
     py3-pip \
     subversion \
     nasm \
@@ -35,7 +36,7 @@ RUN apk add --no-cache \
     zip \
     glib-dev
 
-RUN python3 -m pip install --no-cache-dir --break-system-packages meson
+RUN python3 -m pip install --no-cache-dir --break-system-packages meson jinja2
 
 RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
 
@@ -59,10 +60,12 @@ RUN wget -q https://dl.google.com/android/repository/android-ndk-r29-beta4-linux
     && rm /tmp/ndk.zip
 
 
-WORKDIR /opt
-RUN git clone https://github.com/KaluaBilla/ffmpeg-android.git
 WORKDIR /opt/ffmpeg-android
 ENV ROOT_DIR=/opt/ffmpeg-android
+COPY build.sh ./
+COPY scripts/ ./scripts/
+COPY updateJsons/ ./updateJsons/
+COPY downloads/iconv.tar.gz downloads/ncurses.tar.gz downloads/riscv64_config_sub downloads/uavs3d_cmakelists.txt ./downloads/
 RUN bash -c "source scripts/download_sources.sh && download_sources"
 
 VOLUME /opt/ffmpeg-android/module

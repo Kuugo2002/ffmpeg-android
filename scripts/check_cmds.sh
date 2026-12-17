@@ -67,10 +67,33 @@ check which curl wget tar zip sed meson \
 	make autopoint cmake ninja autoconf automake libtool pkg-config makeinfo \
 	gettext gperf bison flex git xz unzip file find cp mv rm ln svn nasm yasm
 
-#[ -z "$FFMPEG_STATIC" ] && check ruby
-#[ "$ARCH" != "riscv64" ] && check rustc cargo
+has_rust_target() {
+	printf 'pub fn probe() {}\n' | "${RUSTC:-rustc}" --target "$RUST_TARGET" \
+		--crate-type lib --emit metadata -o - - >/dev/null 2>&1
+}
+
+if [[ "$ARCH" != riscv64 ]]; then
+	# A system Rust installation may only provide the host standard library.
+	if ! has_rust_target; then
+		cargo_bin="${CARGO_HOME:-$HOME/.cargo}/bin"
+		if [[ -z "${RUSTC:-}" && -x "$cargo_bin/rustup" ]] &&
+			PATH="$cargo_bin:$PATH" has_rust_target; then
+			export PATH="$cargo_bin:$PATH"
+			echo "Using Rust from $cargo_bin for $RUST_TARGET"
+		else
+			echo "Error: ${RUSTC:-rustc} cannot compile for $RUST_TARGET. Install the matching standard library or run 'rustup target add $RUST_TARGET'." >&2
+			exit 1
+		fi
+	fi
+	check rustc cargo
+	if ! cargo cinstall --version >/dev/null 2>&1; then
+		echo "Error: librsvg and rav1e require cargo-c. Run 'cargo install cargo-c --locked' and ensure its bin directory is on PATH." >&2
+		exit 1
+	fi
+fi
 
 detect_host_cc
 detect_host_cxx
 
 export HOST_CC HOST_CXX
+check java javac

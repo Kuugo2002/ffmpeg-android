@@ -35,8 +35,6 @@ if [[ "$ARCH" == "riscv64" && "$API_LEVEL" -lt 35 ]]; then
 	export API_LEVEL=35
 fi
 
-source "${ROOT_DIR}/scripts/check_cmds.sh"
-
 case "$(uname -s)" in
 Linux) HOST_OS=linux ;;
 Darwin) HOST_OS=darwin ;;
@@ -83,6 +81,8 @@ riscv64)
 	exit 1
 	;;
 esac
+
+source "${ROOT_DIR}/scripts/check_cmds.sh"
 
 TOOLCHAIN_ROOT="$ANDROID_NDK_ROOT/toolchains/llvm/prebuilt/$HOST_OS-x86_64"
 
@@ -144,7 +144,8 @@ mkdir -p "$BUILD_DIR" "$PREFIX"
 mkdir -p "$PREFIX/lib/pkgconfig"
 mkdir -p "$PREFIX/lib64/pkgconfig"
 
-export PKG_CONFIG_PATH="$PREFIX/lib/pkgconfig:$PREFIX/lib64/pkgconfig:$PKG_CONFIG_PATH"
+export PKG_CONFIG_PATH="$PREFIX/lib/pkgconfig:$PREFIX/lib64/pkgconfig:$PREFIX/share/pkgconfig"
+export PKG_CONFIG_LIBDIR="$PKG_CONFIG_PATH"
 export PKG_CONFIG_ALLOW_CROSS=1
 
 export PATH=$ANDROID_NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/bin:$PATH
@@ -159,7 +160,7 @@ PERF_FLAGS="$MATH_FLAGS -funroll-loops -fomit-frame-pointer"
 ANDROID_FLAGS="-fvisibility=default -fPIC"
 
 export CFLAGS="-I${PREFIX}/include $SIZE_CFLAGS $PERF_FLAGS $ANDROID_FLAGS -DNDEBUG"
-export CXXFLAGS="$SIZE_CXXFLAGS $PERF_FLAGS $ANDROID_FLAGS -DNDEBUG"
+export CXXFLAGS="-I${PREFIX}/include $SIZE_CXXFLAGS $PERF_FLAGS $ANDROID_FLAGS -DNDEBUG"
 export CPPFLAGS="-I${PREFIX}/include -DNDEBUG -fPIC"
 export LDFLAGS="-L${PREFIX}/lib -L${PREFIX}/lib64 $SIZE_LDFLAGS -fPIC"
 
@@ -405,6 +406,7 @@ create_meson_cross_file() {
     
     cat >"$output_file" <<EOF
 [binaries]
+java = 'javac'
 c = '$CC_ABS'
 cpp = '$CXX_ABS'
 ar = '$AR_ABS'
@@ -482,6 +484,17 @@ build_zstd
 build_brotli
 build_libklvanc
 build_openssl
+cmake_build nghttp2 "$BUILD_DIR/nghttp2" true \
+    -DENABLE_LIB_ONLY=ON -DBUILD_SHARED_LIBS=OFF -DBUILD_STATIC_LIBS=ON -DBUILD_TESTING=OFF
+build_quic
+autotools_build GMP "$BUILD_DIR/gmp" --with-pic --disable-assembly CC_FOR_BUILD="$HOST_CC"
+meson_build libpsl "$BUILD_DIR/libpsl" "$CROSS_FILE_TEMPLATE" \
+    -Druntime=no -Dbuiltin=true -Dtests=false -Ddocs=false \
+    -Dpsl_file="$BUILD_DIR/list/public_suffix_list.dat"
+build_libcurl
+cmake_build libsmb2 "$BUILD_DIR/libsmb2" true \
+    -DBUILD_SHARED_LIBS=OFF -DENABLE_UTILS=OFF -DENABLE_LIBKRB5=OFF -DENABLE_GSSAPI=OFF \
+    -DENABLE_LIBDCERPC=OFF -DENABLE_LIBQUIC=OFF -DENABLE_RDMA=OFF
 
 ### Terminal / text
 build_ncurses
@@ -504,15 +517,17 @@ build_harfbuzz
 build_fontconfig
 build_glib
 build_dav1d
+(cd "$BUILD_DIR/libunibreak" && bash ./bootstrap)
+autotools_build libunibreak "$BUILD_DIR/libunibreak" --with-pic
 build_libass
 build_aribb24
+build_libaribcaption
+build_pixman
+build_cairo
 
 if [ "$ARCH" != "riscv64" ]; then
-    build_pixman
-    build_cairo
     build_pango
     build_librsvg_c
-	#build_rav1e
 	build_xavs2
 
 fi
@@ -537,7 +552,17 @@ build_libmodplug
 build_liblc3
 
 ### Video codecs
+if [ "$ARCH" != riscv64 ]; then
+    build_rav1e
+    if [ -n "$FFMPEG_STATIC" ]; then
+        # NDK r30 libc.a also defines the Rust exception personality.
+        for archive in "$PREFIX/lib/librav1e.a" "$PREFIX/lib/librsvg_2.a"; do
+            "$OBJCOPY" --weaken-symbol=rust_eh_personality "$archive"
+        done
+    fi
+fi
 build_x264
+meson_build OpenH264 "$BUILD_DIR/openh264" "$CROSS_FILE_TEMPLATE" -Dtests=disabled
 build_libvpx
 build_xavs
 build_davs2
@@ -550,14 +575,20 @@ build_uavs3d
 build_xvidcore
 build_kvazaar
 build_vvenc
-if [ "$ARCH" != "armv7" ] && [ "$ARCH" != "riscv64" ]; then
-    build_xeve
-    build_xevd
+if [ "$ARCH" = armv7 ]; then
+    # The upstream NEON files require AArch64 intrinsics. Use the portable MAIN profile.
+    sed -i 's/SYSTEM_PROCESSOR MATCHES "\^(arm|aarch)"/SYSTEM_PROCESSOR MATCHES "^(arm64|aarch64)"/' \
+        "$BUILD_DIR/xeve/CMakeLists.txt" "$BUILD_DIR/xevd/CMakeLists.txt"
 fi
+build_xeve
+build_xevd
 
 ### Media formats / misc video
 build_udfread
 build_bluray
+meson_build libdvdcss "$BUILD_DIR/libdvdcss" "$CROSS_FILE_TEMPLATE" -Denable_docs=false -Denable_examples=false
+meson_build libdvdread "$BUILD_DIR/libdvdread" "$CROSS_FILE_TEMPLATE" -Denable_docs=false -Dlibdvdcss=enabled
+meson_build libdvdnav "$BUILD_DIR/libdvdnav" "$CROSS_FILE_TEMPLATE" -Denable_docs=false -Denable_examples=false
 build_rtmp
 build_libtheora
 build_vmaf
@@ -570,13 +601,16 @@ build_rubberband
 [ "$ARCH" != "x86" ] && build_zvbi
 build_openmpt
 build_libzmq
-build_libplacebo
 build_librist
 build_vapoursynth
 
 ### Image / color management
 build_lcms
 build_libwebp
+build_astcenc
+cmake_build "SVT JPEG XS" "$BUILD_DIR/svt-jpeg-xs" true \
+    -DBUILD_SHARED_LIBS=OFF -DBUILD_APPS=OFF -DJPEGXS_LTO=OFF
+sed -i '/^Libs.private:/ s/ -lpthread\b//g' "$PREFIX/lib/pkgconfig/SvtJpegxs.pc"
 
 ### Utilities & extras
 build_lensfun
@@ -586,20 +620,39 @@ build_libssh
 build_libqrencode
 build_quirc
 build_chromaprint
-build_avisynth
 build_lcevcdec
 build_openapv
+build_whisper
+build_tesseract
+if [ -n "$FFMPEG_NONFREE" ]; then
+    cmake_build fdk-aac "$BUILD_DIR/fdk-aac" true -DBUILD_SHARED_LIBS=OFF -DBUILD_PROGRAMS=OFF
+    sed -i '/^Libs.private:/ s/$/ -lm/' "$PREFIX/lib/pkgconfig/fdk-xhe-aac.pc"
+    cmake_build mpeghdec "$BUILD_DIR/mpeghdec" true \
+        -DBUILD_SHARED_LIBS=OFF -Dmpeghdec_BUILD_BINARIES=OFF \
+        -Dmpeghdec_BUILD_UIMANAGER=OFF -Dmpeghdec_SYMBOL_PREFIX=ON
+fi
 
 ### Final cleanup + FFmpeg
 cleanup_pcfiles || true
 
-if [ -z "$FFMPEG_STATIC" ]; then
-    install_opencl_headers
-    build_ocl_icd
+source "$ROOT_DIR/scripts/runtime.sh"
+# Both FFmpeg builds use the AviSynth headers. Only the runtime loads its library.
+COMPANION=
+build_avisynth
+if [ -n "$FFMPEG_STATIC" ]; then
+    patch_ffmpeg
+    build_ffmpeg
 fi
 
-patch_ffmpeg
-build_ffmpeg
+if with_runtime; then
+    (
+        COMPANION="$FFMPEG_STATIC"
+        unset FFMPEG_STATIC
+        build_runtime_deps
+        patch_ffmpeg
+        build_ffmpeg
+    )
+fi
 
 source "$ROOT_DIR/scripts/gen_module.sh"
 echo "Build completed successfully"

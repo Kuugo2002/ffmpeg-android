@@ -2,20 +2,23 @@
 BASE_DIR="${ROOT_DIR}/module"
 mkdir -p "$BASE_DIR"
 cd "$BASE_DIR" || exit 1
-CHANGELOG=${ROOT_DIR}/changelog.md
-[ -f "${CHANGELOG}" ] && rm "${CHANGELOG}"
-echo "# Build Changelog" > "${CHANGELOG}"
-echo "" >> "${CHANGELOG}"
-cd "$BUILD_DIR/FFmpeg" && git log -1 --pretty=format:"**Commit:** %H%n**Author:** %an <%ae>%n**Date:** %ad%n%n%s%n%n%b" >> ${CHANGELOG}
-echo "- Generating Module"
-cp "${CHANGELOG}" "${BASE_DIR}"/
-# Get FFmpeg commit hash
+CHANGELOG="$BASE_DIR/changelog.md"
+printf '# Build Changelog\n\n' > "$CHANGELOG"
 COMMIT_SUFFIX=""
-if [ -n "$LATEST_GIT" ] && [ -d "${BUILD_DIR}/FFmpeg/.git" ]; then
-    FFMPEG_COMMIT=$(cd "${BUILD_DIR}/FFmpeg" && git rev-parse --short HEAD 2>/dev/null)
-    if [ -n "$FFMPEG_COMMIT" ]; then
-        COMMIT_SUFFIX="-${FFMPEG_COMMIT}"
-    fi
+FFMPEG_V="${FFMPEG_VERSION#ffmpeg-}"
+if [ -n "$LATEST_GIT" ]; then
+    FFMPEG_COMMIT=$(git -C "$FFMPEG_SOURCE_DIR" rev-parse HEAD)
+    COMMIT_SUFFIX="-${FFMPEG_COMMIT:0:7}"
+    FFMPEG_V="${FFMPEG_V}-git${COMMIT_SUFFIX}"
+    printf '%s\n' "$FFMPEG_COMMIT" > "$BASE_DIR/ffmpeg_commit.txt"
+    git -C "$FFMPEG_SOURCE_DIR" log -1 --pretty=format:"**Commit:** %H%n**Author:** %an <%ae>%n**Date:** %ad%n%n%s%n%n%b" >> "$CHANGELOG"
+else
+    printf 'FFmpeg %s\n\nSource: %s\n' "$FFMPEG_V" "$FFMPEG_URL" >> "$CHANGELOG"
+fi
+PACKAGE_VERSION="$FFMPEG_VERSION$COMMIT_SUFFIX"
+if [ -n "$FFMPEG_NONFREE" ]; then
+    FFMPEG_V="$FFMPEG_V-nonfree"
+    PACKAGE_VERSION="$PACKAGE_VERSION-nonfree"
 fi
 
 
@@ -25,11 +28,6 @@ else
 	type="Dynamic"
 fi
 
-if [ -n "$LATEST_GIT" ]; then
-FFMPEG_V=8.0-git-${COMMIT_SUFFIX}
-else
-FFMPEG_V=8.0
-fi
 UPDATE_JSON=${ROOT_DIR}/updateJsons/${ARCH}/${type}/updateJson
 UPDATE_URL=https://raw.githubusercontent.com/KaluaBilla/ffmpeg-android/main/updateJsons/${ARCH}/${type}/updateJson
 
@@ -71,6 +69,10 @@ cd "\$SYSTEM_DIR" || exit 1
 
 ui_print "- Extracting FFmpeg"
 tar -xf "../ffmpeg.tar.xz"
+chmod 755 bin/*
+if [ -d ffmpeg-runtime ]; then
+    chmod 755 ffmpeg-runtime/ffmpeg ffmpeg-runtime/ffprobe
+fi
 
 if [ "\$type" = "Dynamic" ]; then
     ui_print "- Dynamic libraries detected for \$ARCH"
@@ -162,17 +164,15 @@ for file in "$PREFIX/bin/ffmpeg" "$PREFIX/bin/ffprobe"; do
 done
 
 libdir=""
+[ "$ARCH" = "armv7" ] && CLANG_TRIPLE=arm-linux-androideabi
+libcpp="${ANDROID_NDK_ROOT}/toolchains/llvm/prebuilt/${HOST_OS}-x86_64/sysroot/usr/lib/${CLANG_TRIPLE}/libc++_shared.so"
+package_runtime "$BASE_DIR"
 if [ -z "$FFMPEG_STATIC" ]; then
-	if echo "$ARCH" | grep -q 64; then
-		libdir="lib64"
-	else
-		libdir="lib"
-	fi
-	mkdir -p "$libdir"
-	[ "$ARCH" = "armv7" ] && CLANG_TRIPLE=arm-linux-androideabi
-	libcpp="${ANDROID_NDK_ROOT}/toolchains/llvm/prebuilt/${HOST_OS}-x86_64/sysroot/usr/lib/${CLANG_TRIPLE}/libc++_shared.so"
-	cp "$libcpp" "$libdir/"
-	ffmpeg_libs=(libavdevice.so libavfilter.so libavformat.so libavcodec.so libswresample.so libswscale.so libavutil.so libOpenCL.so)
+    libdir=lib
+    [[ "$ARCH" != *64 ]] || libdir=lib64
+    mkdir -p "$libdir"
+    cp "$libcpp" "$libdir/"
+    ffmpeg_libs=(libavdevice.so libavfilter.so libavformat.so libavcodec.so libswresample.so libswscale.so libavutil.so libOpenCL.so)
 	for lib in "${ffmpeg_libs[@]}"; do
 		src="$PREFIX/lib/$lib"
 		if [ -f "$src" ]; then
@@ -183,20 +183,21 @@ if [ -z "$FFMPEG_STATIC" ]; then
 			echo "- WARNING: $lib not found at $src"
 		fi
 	done
+	cp -a "$PREFIX/lib/frei0r-1" "$PREFIX/lib/lv2" "$PREFIX/lib/ladspa" "$libdir/"
 fi
 
-if [ -n "$libdir" ]; then
-	tar -caf ffmpeg.tar.xz bin "$libdir"
-else
-	tar -caf ffmpeg.tar.xz bin
+payload=(bin/ffmpeg bin/ffprobe share/java)
+if with_runtime; then
+    payload+=(bin/ffmpeg-runtime bin/ffprobe-runtime ffmpeg-runtime)
 fi
+[ -z "$libdir" ] || payload+=("$libdir")
+tar -caf ffmpeg.tar.xz "${payload[@]}"
 
-
-FINAL_ZIP="${FFMPEG_VERSION}${COMMIT_SUFFIX}-${type}-android-${ANDROID_ABI}.zip"
+FINAL_ZIP="${PACKAGE_VERSION}-${type}-android-${ANDROID_ABI}.zip"
 
 [ -n "$LATEST_GIT" ] && extra=ffmpeg_commit.txt
 
-cp "${BUILD_DIR}/FFmpeg/COPYING.GPLv2" ./LICENSE
+cp "$FFMPEG_SOURCE_DIR/COPYING.GPLv3" ./LICENSE
 
 if [ -n "$extra" ]; then
     zip -r "${FINAL_ZIP}" META-INF ffmpeg.tar.xz customize.sh module.prop changelog.md LICENSE "$extra"

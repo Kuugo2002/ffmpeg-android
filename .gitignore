@@ -1,0 +1,32 @@
+# Build outputs
+/build/
+/module/
+/temp/
+/artifacts/
+
+# Downloaded dependencies and source caches.
+# Keep the seed files and submodule required by the build.
+/downloads/*
+!/downloads/iconv.tar.gz
+!/downloads/ncurses.tar.gz
+!/downloads/riscv64_config_sub
+!/downloads/uavs3d_cmakelists.txt
+!/downloads/rtmpdump/
+
+# Generated source lock files
+/git-sources.lock
+/git-sources.lock.lock
+
+# Logs and temporary files
+*.log
+*.tmp
+*~
+*.swp
+*.swo
+
+# OS and editor metadata
+.DS_Store
+Thumbs.db
+Desktop.ini
+.idea/
+.vscode/

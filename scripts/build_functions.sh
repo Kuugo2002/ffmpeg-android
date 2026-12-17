@@ -101,6 +101,7 @@ build_openssl() {
 	(make clean && make distclean) || true
 	
 	CC="$CC_ABS" ./Configure "$openssl_target" -fPIC \
+		-D__ANDROID_API__="$API_LEVEL" \
 		no-shared no-tests \
 		${ASM:+$ASM} \
 		--prefix="$PREFIX" \
@@ -114,6 +115,126 @@ build_openssl() {
 	[ "$ARCH" = "x86_64" ] && [ -d "$PREFIX/lib64" ] && cp -r "$PREFIX/lib64/"* "$PREFIX/lib/"
 	
 	echo "✔ OpenSSL built successfully"
+}
+
+build_libcurl() {
+	cmake_build libcurl "$BUILD_DIR/$CURL_VERSION" true \
+		-DBUILD_SHARED_LIBS=OFF -DBUILD_STATIC_LIBS=ON \
+		-DBUILD_CURL_EXE=OFF -DBUILD_TESTING=OFF \
+		-DBUILD_LIBCURL_DOCS=OFF -DBUILD_MISC_DOCS=OFF \
+		-DCURL_USE_OPENSSL=ON -DOPENSSL_ROOT_DIR="$PREFIX" \
+		-DOPENSSL_USE_STATIC_LIBS=ON -DUSE_NGHTTP2=ON -DUSE_NGTCP2=ON \
+		-DCMAKE_REQUIRE_FIND_PACKAGE_NGHTTP2=ON -DCURL_USE_LIBPSL=ON \
+		-DCURL_CA_PATH=/system/etc/security/cacerts
+}
+
+build_quic() {
+	local static_options=(-DENABLE_SHARED_LIB=OFF -DENABLE_STATIC_LIB=ON -DENABLE_LIB_ONLY=ON -DBUILD_TESTING=OFF)
+	cmake_build nghttp3 "$BUILD_DIR/nghttp3" true "${static_options[@]}"
+	cmake_build ngtcp2 "$BUILD_DIR/ngtcp2" true "${static_options[@]}" \
+		-DENABLE_OPENSSL=ON -DOPENSSL_ROOT_DIR="$PREFIX" -DOPENSSL_USE_STATIC_LIBS=ON
+	pkg-config --exists libngtcp2_crypto_ossl
+}
+
+build_astcenc() {
+	local isa=none
+	local isa_flag=-DASTCENC_ISA_NONE=ON
+	if [ "$ARCH" = aarch64 ]; then
+		isa=neon
+		isa_flag=-DASTCENC_ISA_NEON=ON
+	fi
+	local source_dir="$BUILD_DIR/astc-encoder"
+	cmake -S "$source_dir" -B "$source_dir/build" -G Ninja "${COMMON_CMAKE_FLAGS[@]}" "$isa_flag" \
+		-DASTCENC_NEON_DOTPROD=OFF -DASTCENC_CLI=OFF -DASTCENC_WERROR=OFF
+	cmake --build "$source_dir/build" --parallel "$(nproc)"
+	install -Dm644 "$source_dir/Source/astcenc.h" "$PREFIX/include/astcenc/astcenc.h"
+	install -Dm644 "$source_dir/build/Source/libastcenc-$isa-static.a" "$PREFIX/lib/libastcenc.a"
+}
+
+build_whisper() {
+	cmake_build whisper "$BUILD_DIR/whisper.cpp" true \
+		-DBUILD_SHARED_LIBS=OFF -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_EXAMPLES=OFF \
+		-DWHISPER_BUILD_SERVER=OFF -DGGML_NATIVE=OFF -DGGML_OPENMP=OFF -DGGML_CCACHE=OFF
+	# The upstream .pc omits the CPU backend for static links.
+	sed -i 's/^Libs:.*/Libs: -L${libdir} -lwhisper -lggml -lggml-cpu -lggml-base -lm -ldl/' \
+		"$PREFIX/lib/pkgconfig/whisper.pc"
+}
+
+build_ocr_image_libraries() {
+	local tiff_source="$BUILD_DIR/libtiff"
+	# Leptonica needs both JPEG and TIFF support to read its embedded TIFF fonts.
+	cmake_build libjpeg-turbo "$BUILD_DIR/libjpeg-turbo" true \
+		-DENABLE_SHARED=OFF -DENABLE_STATIC=ON -DWITH_SIMD=OFF -DWITH_TOOLS=OFF -DWITH_TESTS=OFF
+	# libtiff has a source directory named build, so use a separate CMake build directory.
+	cmake -S "$tiff_source" -B "$tiff_source/ffmpeg-build" -G Ninja "${COMMON_CMAKE_FLAGS[@]}" \
+		-DCMAKE_PREFIX_PATH="$PREFIX" \
+		-DBUILD_SHARED_LIBS=OFF -Dtiff-tools=OFF -Dtiff-tests=OFF -Dtiff-contrib=OFF -Dtiff-docs=OFF \
+		-Djbig=OFF -Dlerc=OFF -Dlzma=OFF -Dzstd=OFF -Dwebp=OFF
+	cmake --build "$tiff_source/ffmpeg-build" --parallel "$(nproc)"
+	cmake --install "$tiff_source/ffmpeg-build"
+	cmake_build Leptonica "$BUILD_DIR/leptonica" true \
+		-DCMAKE_PREFIX_PATH="$PREFIX" -DBUILD_SHARED_LIBS=OFF -DBUILD_PROG=OFF -DENABLE_GIF=OFF \
+		-DENABLE_WEBP=OFF -DENABLE_OPENJPEG=OFF -DSTRICT_CONF=ON
+}
+
+build_tesseract() {
+	build_ocr_image_libraries
+	# Use the NDK compatibility implementation instead of looking for a host CMake package.
+	sed -i '/find_package(CpuFeaturesNdkCompat REQUIRED)/,/target_link_libraries(libtesseract PRIVATE CpuFeatures::ndk_compat)/c\  target_sources(libtesseract PRIVATE "${ANDROID_NDK}/sources/android/cpufeatures/cpu-features.c")\n  target_include_directories(libtesseract PRIVATE "${ANDROID_NDK}/sources/android/cpufeatures")' \
+		"$BUILD_DIR/tesseract/CMakeLists.txt"
+	cmake_build Tesseract "$BUILD_DIR/tesseract" true \
+		-DCMAKE_PROJECT_tesseract_INCLUDE="$ROOT_DIR/scripts/tesseract-deps.cmake" \
+		-DCMAKE_PREFIX_PATH="$PREFIX" -DBUILD_SHARED_LIBS=OFF -DBUILD_TRAINING_TOOLS=OFF \
+		-DBUILD_TESTS=OFF -DGRAPHICS_DISABLED=ON -DENABLE_NATIVE=OFF -DENABLE_PRECOMPILED_HEADERS=OFF \
+		-DDISABLE_TIFF=ON -DLEPT_TIFF_RESULT=0 -DDISABLE_ARCHIVE=ON -DDISABLE_CURL=ON
+}
+
+build_ladspa() {
+	local sdk="$BUILD_DIR/$LADSPA_VERSION/src"
+	install -Dm644 "$sdk/ladspa.h" "$PREFIX/include/ladspa.h"
+	mkdir -p "$PREFIX/lib/ladspa"
+	local plugin
+	for plugin in amp delay filter noise; do
+		"$CC_ABS" -shared -fPIC -O2 -I"$sdk" "$sdk/plugins/$plugin.c" -lm -o "$PREFIX/lib/ladspa/$plugin.so"
+	done
+	"$CXX_ABS" -shared -fPIC -O2 -I"$sdk" "$sdk/plugins/sine.cpp" -lm -o "$PREFIX/lib/ladspa/sine.so"
+}
+
+build_openal() {
+	cmake_build "OpenAL Soft" "$BUILD_DIR/openal-soft" true \
+		-DLIBTYPE=STATIC -DALSOFT_REQUIRE_OPENSL=ON -DALSOFT_UTILS=OFF -DALSOFT_EXAMPLES=OFF \
+		-DALSOFT_TESTS=OFF -DALSOFT_ENABLE_MODULES=OFF -DCMAKE_CXX_MODULE_STD=OFF -DCMAKE_CXX_SCAN_FOR_MODULES=OFF \
+		-DALSOFT_INSTALL_HRTF_DATA=OFF -DALSOFT_INSTALL_AMBDEC_PRESETS=OFF
+}
+
+build_libaribcaption() {
+	cmake_build libaribcaption "$BUILD_DIR/libaribcaption" true \
+		-DARIBCC_SHARED_LIBRARY=OFF -DARIBCC_BUILD_TESTS=OFF \
+		-DARIBCC_USE_EMBEDDED_FREETYPE=OFF
+}
+
+install_vulkan_headers() {
+	cmake_build Vulkan-Headers "$BUILD_DIR/$VULKAN_HEADERS_VERSION" false
+	local vulkan_version
+	vulkan_version=$(sed -n 's/^CMAKE_PROJECT_VERSION:STATIC=//p' CMakeCache.txt)
+	generate_pkgconfig vulkan "Android Vulkan loader" "$vulkan_version" "-lvulkan"
+	cmake_build SPIRV-Headers "$BUILD_DIR/SPIRV-Headers" false
+}
+
+build_glslang() {
+	cmake_build glslang "$BUILD_DIR/glslang" true \
+		-DBUILD_SHARED_LIBS=OFF -DENABLE_OPT=OFF \
+		-DGLSLANG_TESTS=OFF -DENABLE_GLSLANG_BINARIES=OFF
+
+	# FFmpeg 9.1 compiles its built-in Vulkan shaders on the build host.
+	(
+		unset CC CXX AR RANLIB STRIP CFLAGS CXXFLAGS CPPFLAGS LDFLAGS
+		cmake -S "$BUILD_DIR/glslang" -B "$BUILD_DIR/glslang/host-build" -G Ninja \
+			-DCMAKE_C_COMPILER="$HOST_CC" -DCMAKE_CXX_COMPILER="$HOST_CXX" \
+			-DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DENABLE_OPT=OFF \
+			-DGLSLANG_TESTS=OFF -DENABLE_GLSLANG_BINARIES=ON
+		cmake --build "$BUILD_DIR/glslang/host-build" --target glslang-standalone --parallel "$(nproc)"
+	)
 }
 
 build_x264() {
@@ -218,6 +339,8 @@ build_libvpx() {
 		--enable-pic \
 		--enable-vp8 \
 		--enable-vp9 \
+			--enable-vp9-highbitdepth \
+			--disable-realtime-only \
 		--enable-static \
 		--disable-shared \
 		--disable-runtime-cpu-detect \
@@ -297,7 +420,7 @@ build_libass() {
 	[ "$ARCH" = "x86" ] && [ -z "$FFMPEG_STATIC" ] && asm_flags="--disable-asm"
 	
 	autotools_build "libass" "$BUILD_DIR/libass" \
-		--disable-require-system-font-provider \
+		--enable-libunibreak --disable-require-system-font-provider \
 		$asm_flags
 }
 
@@ -466,7 +589,8 @@ build_xvidcore() {
 		LDFLAGS="$LDFLAGS"
 	
 	make -j"$(nproc)"
-	make install
+	# Xvid defaults to ln -s, which fails on repeated installs.
+	make install LN_S="ln -sfn"
 	
 	echo "✔ xvidcore built successfully"
 }
@@ -549,35 +673,57 @@ build_rtmp() {
 	echo "✔ librtmp built successfully"
 }
 
-build_rav1e() {
+build_rav1e() (
 	echo "[+] Building rav1e for $ARCH..."
 	cd "$BUILD_DIR/rav1e" || exit 1
-	
-	cargo clean
-	mkdir -p .cargo
-	
-	cat >.cargo/config.toml <<EOF
-[target.$RUST_TARGET]
-linker = "$CC_ABS"
-ar = "$AR_ABS"
-rustflags = ["-C", "target-feature=+crt-static", "-C", "relocation-model=pic", "-C", "link-arg=-pie"]
 
-[build]
-target = "$RUST_TARGET"
-EOF
-	
-	export CC="$CC_ABS"
-	export CXX="$CXX_ABS"
-	export AR="$AR_ABS"
-	
-	cargo cinstall --release \
+	local target_env="${RUST_TARGET//-/_}"
+	local features=threading
+	if [[ "$ARCH" == aarch64 || "$ARCH" == x86_64 ]]; then
+		features+=,asm
+	fi
+	export "CARGO_TARGET_${target_env^^}_LINKER=$CC_ABS"
+	export "CC_${target_env}=$CC_ABS" "AR_${target_env}=$AR_ABS"
+
+	# ThinLTO embeds Rust std symbols in rav1e objects that clash with librsvg_2.a.
+	CARGO_PROFILE_RELEASE_LTO=off cargo cinstall --release --locked \
 		--target "$RUST_TARGET" \
 		--prefix "$PREFIX" \
+		--libdir "$PREFIX/lib" \
 		--library-type staticlib \
 		--no-default-features \
-		--features "asm"
-	
-	echo "✔ rav1e built successfully"
+		--features "$features"
+
+	if [ -n "$FFMPEG_STATIC" ]; then
+		# cargo-c lists liblog for Android, but the NDK only ships its shared form.
+		sed -i '/^Libs/ s/ -llog\b//g' "$PREFIX/lib/pkgconfig/rav1e.pc"
+	fi
+)
+
+build_frei0r() {
+    cmake_build frei0r "$BUILD_DIR/frei0r" true \
+        -DBUILD_TESTING=OFF -DCMAKE_INSTALL_LIBDIR=lib \
+        -DWITHOUT_OPENCV=ON -DWITHOUT_FACERECOGNITION=ON \
+        -DWITHOUT_CAIRO=ON -DWITHOUT_GAVL=ON
+}
+
+build_lv2() {
+    local lv2_options=(--libdir=lib -Ddocs=disabled -Dtests=disabled)
+    local android_libdir=lib
+    [[ "$ARCH" != *64 ]] || android_libdir=lib64
+
+    meson_build LV2 "$BUILD_DIR/lv2" "$CROSS_FILE_TEMPLATE" "${lv2_options[@]}" -Dtools=disabled
+    meson_build Zix "$BUILD_DIR/zix" "$CROSS_FILE_TEMPLATE" "${lv2_options[@]}"
+    meson_build Serd "$BUILD_DIR/serd" "$CROSS_FILE_TEMPLATE" "${lv2_options[@]}" -Dtools=disabled -Dman=disabled
+    meson_build Sord "$BUILD_DIR/sord" "$CROSS_FILE_TEMPLATE" "${lv2_options[@]}" -Dtools=disabled -Dman=disabled -Dbindings_cpp=disabled
+    meson_build Sratom "$BUILD_DIR/sratom" "$CROSS_FILE_TEMPLATE" "${lv2_options[@]}"
+    meson_build Lilv "$BUILD_DIR/lilv" "$CROSS_FILE_TEMPLATE" "${lv2_options[@]}" \
+        -Dtools=disabled -Dbindings_py=disabled -Dbindings_cpp=disabled \
+        "-Ddefault_lv2_path=~/.lv2:/data/data/com.termux/files/usr/lib/lv2:/system/$android_libdir/lv2"
+    # Build the examples that only need the LV2 headers and the DSP libraries above.
+    sed -i -E "/^[[:space:]]*subdir\('eg-(sampler|scope)\.lv2'\)/d" "$BUILD_DIR/lv2-examples/plugins/meson.build"
+    meson_build "LV2 example plugins" "$BUILD_DIR/lv2-examples" "$CROSS_FILE_TEMPLATE" \
+        "${lv2_options[@]}" --wrap-mode=nofallback -Dplugins=enabled -Dlv2dir="$PREFIX/lib/lv2"
 }
 
 build_librsvg_c() {
@@ -789,7 +935,7 @@ build_ncurses() {
 	cd "$PREFIX/lib"
 	ln -sf libtinfow.a libtinfo.a
 	ln -sf libncursesw.a libncurses.a
-	cd "$PREFIX/include" && ln -s ncursesw ncurses
+	cd "$PREFIX/include" && ln -sfT ncursesw ncurses
 	
 	echo "✔ ncurses built successfully"
 }
@@ -811,7 +957,14 @@ build_libcaca() {
 
 	autoreconf -fi
 
-	CC="$CC_ABS" \
+	# makefont needs private dependencies of static PangoFT2 (FreeType, Brotli).
+	local pangoft2_libs=""
+	if pkg-config --exists pangoft2; then
+		pangoft2_libs=$(pkg-config --static --libs pangoft2) || return 1
+	fi
+
+	PANGOFT2_LIBS="$pangoft2_libs" \
+		CC="$CC_ABS" \
 		CXX="$CXX_ABS -I$PREFIX/include/ncursesw" \
 		CFLAGS="$CFLAGS -UHAVE_FLDLN2" \
 		./configure \
@@ -919,7 +1072,7 @@ build_pixman() {
             simd_opts="-Da64-neon=enabled"
             ;;
         riscv64)
-            simd_opts="-Drvv=enabled"
+            simd_opts="-Drvv=disabled"
             ;;
         *)
             simd_opts=""
@@ -1050,29 +1203,40 @@ build_udfread() {
     meson_build "libudfread" "$BUILD_DIR/budfread" "$CROSS_FILE_TEMPLATE"
 }
 
-build_bluray() {
-    meson_build "libbluray" "$BUILD_DIR/bluray" "$CROSS_FILE_TEMPLATE" \
-        -Denable_tools=false \
-        -Dfreetype=disabled \
-        -Dfontconfig=disabled \
-        -Dlibxml2=disabled \
-        -Dbdj_jar=disabled
-}
+build_bluray() (
+    mkdir -p "$BUILD_DIR/ant-bin"
+    cat > "$BUILD_DIR/ant-bin/ant" <<EOF
+#!/bin/sh
+exec java -cp "$DOWNLOAD_DIR/ant.jar:$DOWNLOAD_DIR/ant-launcher.jar" org.apache.tools.ant.Main "\$@"
+EOF
+    chmod +x "$BUILD_DIR/ant-bin/ant"
+    export PATH="$BUILD_DIR/ant-bin:$PATH"
+    meson_build libbluray "$BUILD_DIR/bluray" "$CROSS_FILE_TEMPLATE" \
+        -Denable_tools=false -Denable_devtools=false -Denable_examples=false -Denable_docs=false \
+        -Dfreetype=enabled -Dfontconfig=enabled -Dlibxml2=enabled -Dbdj_jar=enabled
+)
 
 build_vmaf() {
     local vmaf_cross_file="$BUILD_DIR/vmaf/toolchain-$ARCH.txt"
     create_meson_cross_file "$vmaf_cross_file" "android"
     
-    meson_build "libvmaf" "$BUILD_DIR/vmaf/libvmaf" "$vmaf_cross_file"
+    meson_build "libvmaf" "$BUILD_DIR/vmaf/libvmaf" "$vmaf_cross_file" \
+        -Dbuilt_in_models=true -Denable_float=true -Denable_tests=false -Denable_docs=false
 }
 
 build_libplacebo() {
+    # Meson needs an explicit search directory for these Android archives.
+    sed -i \
+        -e "s/cxx.find_library('glslang', required: required, static: static)/cxx.find_library('glslang', required: required, static: static, dirs: vulkan_lib_dirs)/" \
+        -e "s/cxx.find_library('glslang-default-resource-limits', required: false)/cxx.find_library('glslang-default-resource-limits', required: false, static: true, dirs: [get_option('vulkan-sdk') \/ 'lib'])/" \
+        "$BUILD_DIR/libplacebo/src/glsl/meson.build"
     meson_build "libplacebo" "$BUILD_DIR/libplacebo" "$CROSS_FILE_TEMPLATE" \
-        -Dtests=false \
+        -Ddemos=false -Dtests=false \
         -Dshaderc=disabled \
-        -Dvulkan=disabled \
-        -Dglslang=disabled \
-        -Dopengl=enabled
+        -Dvulkan=enabled -Dvk-proc-addr=enabled \
+        -Dglslang=enabled -Dvulkan-sdk="$PREFIX" \
+        -Dlcms=enabled -Dopengl=disabled \
+        -Dprefer_static=true
 }
 
 build_rubberband() {
@@ -1090,10 +1254,16 @@ build_rubberband() {
 
 build_librist() {
     meson_build "librist" "$BUILD_DIR/librist" "$CROSS_FILE_TEMPLATE" \
-        -Duse_mbedtls=false \
+        -Duse_mbedtls=true -Dbuiltin_mbedtls=true \
         -Dbuiltin_cjson=true \
         -Dtest=false \
         -Dbuilt_tools=false
+    # Meson omits the private, uninstalled crypto archive from librist.pc.
+    # Materialize Meson's thin archive before moving it away from its objects.
+    printf 'CREATE build/librist-mbedcrypto.a\nADDLIB build/contrib/mbedtls/libmbedcrypto.a\nSAVE\nEND\n' | "$AR_ABS" -M
+    install -m644 build/librist-mbedcrypto.a "$PREFIX/lib/librist-mbedcrypto.a"
+    sed -i '/^Libs:/ s/$/ -lrist-mbedcrypto/' "$PREFIX/lib/pkgconfig/librist.pc"
+    grep -q '^#define HAVE_SRP_SUPPORT 1' "$PREFIX/include/librist/librist_config.h"
 }
 
 build_vapoursynth() {
@@ -1168,52 +1338,56 @@ build_brotli() {
 }
 
 build_x265() {
-	echo "[+] Building x265 for $ARCH..."
-	cd "$BUILD_DIR/x265/source" || exit 1
-	rm -rf build && mkdir build && cd build || exit 1
+    local source_dir="$BUILD_DIR/x265/source"
+    local output_dir="$source_dir/build"
+    local architecture_flags=()
+    case "$ARCH" in
+        aarch64)
+            architecture_flags=(-DCROSS_COMPILE_ARM64=ON)
+            # x265's custom assembler commands bypass CMake's compiler target flags.
+            sed -i 's/ARGS ${ARM_ARGS} ${ASM_FLAGS}/ARGS --target=${CMAKE_CXX_COMPILER_TARGET} ${ARM_ARGS} ${ASM_FLAGS}/g' "$source_dir/CMakeLists.txt"
+            ;;
+        armv7) architecture_flags=(-DCROSS_COMPILE_ARM=ON -DENABLE_ASSEMBLY=OFF) ;;
+        x86|riscv64) architecture_flags=(-DENABLE_ASSEMBLY=OFF) ;;
+    esac
+    local common_flags=(
+        "${COMMON_CMAKE_FLAGS[@]}"
+        "${architecture_flags[@]}"
+        -DENABLE_SHARED=OFF -DENABLE_CLI=OFF -DENABLE_LIBNUMA=OFF
+        -DNATIVE_BUILD=OFF -DENABLE_PIC=ON -DENABLE_ALPHA=ON
+        -DCMAKE_POLICY_VERSION_MINIMUM=3.5
+    )
 
-	local CMAKE_ARGS=()
-	if [ "$ARCH" = "armv7" ]; then
-		PROCESSOR=armv7l
-		CMAKE_ARGS=("${COMMON_CMAKE_FLAGS[@]}")
-		CMAKE_ARGS+=(-DCROSS_COMPILE_ARM=1)
-	elif [ "$ARCH" = "aarch64" ]; then
-		PROCESSOR=aarch64
-		CMAKE_ARGS+=(-DCROSS_COMPILE_ARM64=1)
-	elif [ "$ARCH" = "x86" ]; then
-		PROCESSOR=i686
-		CMAKE_ARGS+=(-DENABLE_ASSEMBLY=OFF)
-	elif [ "$ARCH" = "x86_64" ]; then
-		PROCESSOR=x86_64
-	else
-		PROCESSOR=$ARCH
-	fi
+    local depth
+    for depth in 10 12; do
+        local main12=OFF
+        if [ "$depth" = 12 ]; then
+            main12=ON
+        fi
+        cmake -S "$source_dir" -B "$output_dir/$depth" -G Ninja "${common_flags[@]}" \
+            -DHIGH_BIT_DEPTH=ON -DEXPORT_C_API=OFF -DENABLE_HDR10_PLUS=ON -DMAIN12="$main12"
+        cmake --build "$output_dir/$depth" --parallel "$(nproc)"
+    done
+    cmake -S "$source_dir" -B "$output_dir/8" -G Ninja "${common_flags[@]}" \
+        -DHIGH_BIT_DEPTH=OFF -DLINKED_10BIT=ON -DLINKED_12BIT=ON \
+        "-DEXTRA_LIB=$output_dir/10/libx265.a;$output_dir/12/libx265.a"
+    cmake --build "$output_dir/8" --parallel "$(nproc)"
 
-	if [ "$ARCH" = "riscv64" ]; then
-		CMAKE_ARGS+=(-DENABLE_ASSEMBLY=OFF)
-	fi
-
-	cmake .. -G Ninja \
-		-DCMAKE_BUILD_TYPE=Release \
-		-DCMAKE_INSTALL_PREFIX="$PREFIX" \
-		-DCMAKE_SYSTEM_PROCESSOR="$PROCESSOR" \
-		-DENABLE_SHARED=OFF \
-		-DENABLE_CLI=OFF \
-		-DNATIVE_BUILD=OFF \
-		-DSTATIC_LINK_CRT=ON \
-		-DENABLE_PIC=ON \
-		"${CMAKE_ARGS[@]}"
-
-	ninja -j"$(nproc)"
-	ninja install
-
-	generate_pkgconfig \
-    "x265" \
-    "H.265/HEVC video encoder" \
-    "3.5" \
-    "-lx265"
-
-	echo "✓ x265 built successfully"
+    # Work from the CMake archives so a repeated build never combines an already merged archive.
+    (
+        cd "$output_dir"
+        "$AR_ABS" -M <<EOF
+CREATE libx265-multilib.a
+ADDLIB 8/libx265.a
+ADDLIB 10/libx265.a
+ADDLIB 12/libx265.a
+SAVE
+END
+EOF
+    )
+    cmake --install "$output_dir/8"
+    install -m 644 "$output_dir/libx265-multilib.a" "$PREFIX/lib/libx265.a"
+    generate_pkgconfig x265 "H.265/HEVC video encoder" "4.1" "-lx265"
 }
 
 build_aom() {
@@ -1357,6 +1531,7 @@ build_uavs3d() {
 
 	if [[ "$ARCH" == "x86" ]]; then
 		cmake .. \
+			-DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
 			-DCMAKE_BUILD_TYPE=Release \
 			-DCMAKE_INSTALL_PREFIX="$PREFIX" \
 			-DCMAKE_SYSTEM_PROCESSOR=x86 \
@@ -1364,6 +1539,7 @@ build_uavs3d() {
 			-DCOMPILE_10BIT=OFF
 	else
 		cmake .. \
+			-DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
 			"${COMMON_CMAKE_FLAGS[@]}" \
 			-DCMAKE_SYSTEM_PROCESSOR="$ARCH" \
 			-DBUILD_SHARED_LIBS=OFF \
@@ -1516,6 +1692,7 @@ build_libjxl() {
 
 build_libqrencode() {
 	cmake_build "libqrencode" "$BUILD_DIR/libqrencode" true \
+		-DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
 		-DWITH_TOOLS="NO" \
 		-DBUILD_SHARED_LIBS="NO" \
 		-DZLIB_LIBRARY="$PREFIX/lib/libz.a" \
@@ -1530,11 +1707,14 @@ build_openapv() {
     cmake_build "OpenAPV" "$BUILD_DIR/openapv" true "${PASSED_FLAGS[@]}"
     local file1="${PREFIX}/lib/liboapv.a"
     local file2="${PREFIX}/lib/oapv/liboapv.a"
-   [ -e "$file2" ] && [ ! -e "$file1" ] && ln -s "$file2" "$file1"
+    if [ -e "$file2" ] && [ ! -e "$file1" ]; then
+        ln -s "$file2" "$file1"
+    fi
 }
 
 build_fftw() {
 	cmake_build "fftw" "$BUILD_DIR/fftw" true \
+		-DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
 		-DBUILD_SHARED_LIBS=OFF \
 		-DENABLE_FLOAT=OFF \
 		-DENABLE_LONG_DOUBLE=OFF \
@@ -1552,6 +1732,7 @@ build_chromaprint() {
 
 build_lzo() {
 	cmake_build "lzo" "$BUILD_DIR/lzo" true \
+        -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
         -DENABLE_STATIC=ON \
         -DENABLE_SHARED=OFF
 }
@@ -1570,34 +1751,42 @@ build_snappy() {
 build_avisynth() {
 	echo "[+] Building AviSynth+ for $ARCH..."
 	cd "$BUILD_DIR/AviSynthPlus" || exit 1
+	# Bionic provides pthread functions in libc.
+	sed -i 's/set(SYSLIB "pthread" "dl" "m")/set(SYSLIB "dl" "m")/' avs_core/CMakeLists.txt
 	rm -rf build && mkdir build && cd build
 
-	local simd_option
+	local simd_option shared=OFF
+	with_runtime && shared=ON
 	case "$ARCH" in
 		x86|x86_64) simd_option=ON ;;
 		*) simd_option=OFF ;;
 	esac
 
-	cmake ../ \
-		-DCMAKE_BUILD_TYPE=Release \
-		-DCMAKE_SYSTEM_PROCESSOR="$ARCH" \
-		-DCMAKE_INSTALL_PREFIX="$PREFIX" \
-		-DCMAKE_CXX_COMPILER="$CXX_ABS" \
+	cmake ../ "${COMMON_CMAKE_FLAGS[@]}" \
 		-DENABLE_PLUGINS=OFF \
-		-DBUILD_SHARED_LIBS=OFF \
+		-DBUILD_SHARED_LIBS="$shared" \
 		-DENABLE_INTEL_SIMD="$simd_option"
 
-	make -j"$(nproc)" && make install
+	make -j"$(nproc)"
+	make install
 	echo "✔ AviSynth+ built successfully"
 }
 
 build_lcevcdec() {
 	echo "[+] Building LCEVCdec for $ARCH..."
 	cd "$BUILD_DIR/LCEVCdec" || exit 1
+	# Fully static binaries cannot link libandroid. Use LCEVC's CPU fallbacks.
+	local lcevc_flags=()
+	if [ -n "$FFMPEG_STATIC" ]; then
+		sed -i 's/^#if VN_OS(ANDROID)$/#if VN_OS(ANDROID) \&\& !defined(LCEVC_NO_LIBANDROID)/' \
+			src/pipeline_cpu/src/{buffer_cpu_ahb,pipeline_cpu,render_cpu}.cpp
+		lcevc_flags+=("-DCMAKE_CXX_FLAGS=$CXXFLAGS -I$PREFIX/include -DLCEVC_NO_LIBANDROID")
+	fi
 	rm -rf out && mkdir out && cd out
 
 	cmake .. \
 		"${COMMON_CMAKE_FLAGS[@]}" \
+		"${lcevc_flags[@]}" \
 		-DBUILD_SHARED_LIBS=OFF \
 		-DVN_SDK_EXECUTABLES=OFF \
 		-DVN_SDK_UNIT_TESTS=OFF \
@@ -1608,6 +1797,9 @@ build_lcevcdec() {
 
 	local pc_file="$PREFIX/lib/pkgconfig/lcevc_dec.pc"
 	if [ -f "$pc_file" ]; then
+		if [ -z "$FFMPEG_STATIC" ]; then
+			echo 'Libs.private: -landroid' >> "$pc_file"
+		fi
 		local version_line=$(grep -E '^Version:' "$pc_file")
 		if [ -z "$(echo "$version_line" | cut -d' ' -f2)" ]; then
 			sed -i 's/^Version:.*/Version: 5.0.1/' "$pc_file"
@@ -1627,6 +1819,7 @@ build_xeve() {
 
 	cmake .. \
 		"${COMMON_CMAKE_FLAGS[@]}" \
+		-DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
 		-DSET_PROF=MAIN \
 		-DARM="$arm_flag"
 
@@ -1645,11 +1838,12 @@ build_xevd() {
 	rm -rf out && mkdir out && cd out
 
 	local arm_flag=FALSE
-	[[ "$ARCH" =~ ^(armv7|aarch64)$ ]] && arm_flag=TRUE
+	[[ "$ARCH" == "aarch64" ]] && arm_flag=TRUE
 
 	cmake .. \
 		"${COMMON_CMAKE_FLAGS[@]}" \
 		-DBUILD_SHARED_LIBS=OFF \
+		-DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
 		-DSET_PROF=MAIN \
 		-DARM="$arm_flag"
 
@@ -1680,6 +1874,7 @@ build_vidstab() {
 		"${COMMON_CMAKE_FLAGS[@]}" \
 		-DCMAKE_POLICY_DEFAULT_CMP0091=NEW \
 		-DBUILD_SHARED_LIBS=OFF \
+		-DUSE_OMP=OFF \
 		-DENABLE_SHARED=OFF \
 		-DENABLE_STATIC=ON \
 		-DCMAKE_POLICY_VERSION_MINIMUM=3.5
