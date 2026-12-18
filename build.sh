@@ -16,8 +16,8 @@ if [[ -z "$ARCH" || ! " $VALID_ARCHES " =~ $ARCH ]]; then
 	exit 1
 fi
 
-if [[ "$API_LEVEL" -gt 35 ]]; then
-	echo "ERROR: API_LEVEL greater than 35 is not supported (got $API_LEVEL)"
+if [[ "$API_LEVEL" -gt 37 ]]; then
+	echo "ERROR: API_LEVEL greater than 37 is not supported (got $API_LEVEL)"
 	exit 1
 fi
 
@@ -137,7 +137,7 @@ RANLIB_ABS=$(resolve_absolute_path "$RANLIB")
 STRIP_ABS=$(resolve_absolute_path "$STRIP")
 NM_ABS=$(resolve_absolute_path "$NM")
 
-BUILD_DIR="$ROOT_DIR/build/android/$ARCH"
+BUILD_DIR="${FFMPEG_BUILD_DIR:-$ROOT_DIR/build/android/$ARCH}"
 PREFIX="$BUILD_DIR/prefix"
 
 mkdir -p "$BUILD_DIR" "$PREFIX"

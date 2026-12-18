@@ -207,6 +207,16 @@ export FFMPEG_STATIC=1  # 可选，启用静态构建
 ./build.sh
 ```
 
+### 批量构建 ARM64 Nonfree 版
+
+```bash
+./build-all.sh --dry-run  # 预览待构建项
+./build-all.sh            # 依次构建 API 29 至 37，每级先静态后动态
+```
+
+默认使用 `/home/kuugo/tools/android-ndk-r30`，可通过 `ANDROID_NDK_ROOT` 指定其他支持 API 37 的 NDK。
+脚本检查 `module/` 下当前发行版本的非空文件。静态版需要 ZIP，动态版需要 ZIP 和 DEB。构建失败时脚本停止，重新运行会跳过已完成的组合。每次构建使用独立临时目录，退出时清理，下载缓存保留。
+
 ### 构建要求
 - **Android NDK**
 - **Linux** 构建环境
