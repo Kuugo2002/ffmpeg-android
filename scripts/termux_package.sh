@@ -48,11 +48,4 @@ done
 package_runtime "$TERMUX_PREFIX"
 tar -cJf control.tar.xz control postinst
 tar -cJf data.tar.xz data/
-ar rcs "termux-ffmpeg-${FFMPEG_V}-${ANDROID_ABI}.deb" debian-binary control.tar.xz data.tar.xz
-rm control postinst control.tar.xz data.tar.xz debian-binary
-cp "termux-ffmpeg-${FFMPEG_V}-${ANDROID_ABI}.deb" "$BASE_DIR"/
-
-
-
-
-
+ar rcs "$BASE_DIR/$FINAL_DEB" debian-binary control.tar.xz data.tar.xz

@@ -147,6 +147,20 @@ getprop ro.product.cpu.abi
 - **OpenCL** — GPU 计算加速（取决于设备支持情况）
 - **NEON** — ARM 架构的 SIMD 优化
 
+### 构建产物
+
+构建结束时，终端会打印本次生成的安装包路径。安装包保存在 `module/`，文件名中的 `api29` 表示实际构建目标为 Android API 29。不同文件名的包会保留，同名包会被覆盖。
+
+以 FFmpeg 9.1、ARM64、API 29、`FFMPEG_NONFREE=1` 为例：
+
+| 文件 | 用途 |
+| --- | --- |
+| `ffmpeg-9.1-nonfree-api29-Dynamic-android-arm64-v8a.zip` | 默认动态构建，在 Magisk 中安装 |
+| `termux-ffmpeg-9.1-nonfree-api29-arm64-v8a.deb` | 默认动态构建，在 Termux 中安装 |
+| `ffmpeg-9.1-nonfree-api29-Static-android-arm64-v8a.zip` | 设置 `FFMPEG_STATIC=1` 时生成的 Magisk 模块 |
+
+如需单独复制静态工具，解开静态版 ZIP 中的 `ffmpeg.tar.xz`，取出 `bin/ffmpeg` 和 `bin/ffprobe`。动态版需要配套的共享库。
+
 ### 构建类型
 
 #### 动态构建

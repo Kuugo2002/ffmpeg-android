@@ -1,6 +1,9 @@
 #!/bin/bash
-BASE_DIR="${ROOT_DIR}/module"
-mkdir -p "$BASE_DIR"
+OUTPUT_DIR="$ROOT_DIR/module"
+mkdir -p "$OUTPUT_DIR"
+# The caller runs packaging in a subshell. Clean only this build's staging area.
+BASE_DIR=$(mktemp -d "$BUILD_DIR/package.XXXXXXXX")
+trap 'rm -rf -- "$BASE_DIR"' EXIT
 cd "$BASE_DIR" || exit 1
 CHANGELOG="$BASE_DIR/changelog.md"
 printf '# Build Changelog\n\n' > "$CHANGELOG"
@@ -193,7 +196,7 @@ fi
 [ -z "$libdir" ] || payload+=("$libdir")
 tar -caf ffmpeg.tar.xz "${payload[@]}"
 
-FINAL_ZIP="${PACKAGE_VERSION}-${type}-android-${ANDROID_ABI}.zip"
+FINAL_ZIP="${PACKAGE_VERSION}-api${API_LEVEL}-${type}-android-${ANDROID_ABI}.zip"
 
 [ -n "$LATEST_GIT" ] && extra=ffmpeg_commit.txt
 
@@ -205,7 +208,14 @@ else
     zip -r "${FINAL_ZIP}" META-INF ffmpeg.tar.xz customize.sh module.prop changelog.md LICENSE
 fi
 
-[ -z "$FFMPEG_STATIC" ] && source "$ROOT_DIR/scripts/termux_package.sh"
-shopt -s extglob
-rm -rf !("$FINAL_ZIP"|"termux-ffmpeg-${FFMPEG_V}-${ANDROID_ABI}.deb")
-shopt -u extglob
+if [ -z "$FFMPEG_STATIC" ]; then
+    FINAL_DEB="termux-ffmpeg-${FFMPEG_V}-api${API_LEVEL}-${ANDROID_ABI}.deb"
+    (source "$ROOT_DIR/scripts/termux_package.sh")
+fi
+
+mv -f "$FINAL_ZIP" "$OUTPUT_DIR/"
+printf 'Magisk module: %s/%s\n' "$OUTPUT_DIR" "$FINAL_ZIP"
+if [ -z "$FFMPEG_STATIC" ]; then
+    mv -f "$FINAL_DEB" "$OUTPUT_DIR/"
+    printf 'Termux package: %s/%s\n' "$OUTPUT_DIR" "$FINAL_DEB"
+fi

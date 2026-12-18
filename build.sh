@@ -654,6 +654,6 @@ if with_runtime; then
     )
 fi
 
-source "$ROOT_DIR/scripts/gen_module.sh"
+(source "$ROOT_DIR/scripts/gen_module.sh")
 echo "Build completed successfully"
 
